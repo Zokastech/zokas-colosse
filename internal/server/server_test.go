@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -127,9 +128,12 @@ func manager(t *testing.T, dir string, f *face) *Manager {
 
 func start(t *testing.T, dir string, f *face) *app {
 	m := manager(t, dir, f)
-	s := &Server{M: m, Beat: 40 * time.Millisecond}
+	art, err := NewStudio(m)
+	must(t, err)
+	s := &Server{M: m, Art: art, Beat: 40 * time.Millisecond}
 	a := &app{Server: httptest.NewServer(s.Handler()), t: t, m: m, s: s}
 	m.Start()
+	art.Start()
 	t.Cleanup(func() { a.Close(); m.Close() })
 	return a
 }
@@ -164,6 +168,11 @@ func (a *app) add(quant string) string {
 	if c, s := a.call("POST", "/api/models", M{"repo": "a/b-GGUF", "quant": quant}, &r); c != 200 {
 		a.t.Fatal(c, s)
 	}
+	defer func() {
+		if v := a.view(r.ID); v.Status != "pret" {
+			a.t.Logf("%s %s %d", v.Status, v.Error, v.Done)
+		}
+	}()
 	wait(a.t, "modèle prêt", func() bool { return a.view(r.ID).Status == "pret" })
 	return r.ID
 }
@@ -274,6 +283,9 @@ func TestFichierAbime(t *testing.T) {
 // ---- Moteur ----
 
 func TestInstallation(t *testing.T) {
+	if strconv.IntSize == 32 {
+		t.Skip("aucun moteur publié en 32 bits")
+	}
 	pack := func(name, link string) []byte {
 		var b bytes.Buffer
 		z := gzip.NewWriter(&b)
@@ -497,7 +509,7 @@ func TestMiseAuRepos(t *testing.T) {
 	id, err := m.Add(context.Background(), "a/b-GGUF", "Q4_K_M")
 	must(t, err)
 	wait(t, "prêt", func() bool { return m.State().Models[0].Status == "pret" })
-	_, free, err := m.Acquire(context.Background(), id)
+	_, free, err := m.Acquire(context.Background(), id, false)
 	must(t, err)
 	time.Sleep(500 * time.Millisecond)
 	if !m.State().Models[0].Loaded {
@@ -593,5 +605,99 @@ func TestDiscussions(t *testing.T) {
 	}
 	if n, _ := a.call("GET", "/api/chats/aaaaaaaa", nil, nil); n != 404 {
 		t.Errorf("après suppression : %d", n)
+	}
+}
+
+// ---- Images ----
+
+func ask(a *app, path string, body M) (int, string) {
+	return a.call("POST", path, body, nil)
+}
+
+func picture(kind string) []M {
+	return []M{{"role": "user", "content": []M{{"type": kind, "image_url": M{"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8Dwn4EIwDiqEAAhjQf/m1jUCgAAAABJRU5ErkJggg=="}}, {"type": "text", "text": "Que vois-tu ?"}}}}
+}
+
+func TestDemandeAvecImage(t *testing.T) {
+	for s, want := range map[string]bool{
+		`{"messages":[{"role":"user","content":"image_url"}]}`:                                           false,
+		`{"messages":[{"role":"user","content":[{"type":"text","text":"\"type\":\"image\""}]}]}`:         false,
+		`{"messages":[{"role":"user","content":[{"type":"text"},{"type":"image_url"}]}]}`:                true,
+		`{"messages":[{"role":"user","content":[{"type":"tool_result","content":[{"type":"image"}]}]}]}`: true,
+		`{"input":"bonjour"}`: false,
+		`{"input":[{"type":"message","role":"user","content":[{"type":"input_image"}]}]}`: true,
+		`{"messages":[{"role":"assistant","content":null}]}`:                              false,
+	} {
+		if hasImage([]byte(s)) != want {
+			t.Errorf("%s : attendu %v", s, want)
+		}
+	}
+}
+
+// TestImages : le complément se télécharge à la demande, n'est chargé qu'à la
+// première image, et disparaît avec le modèle.
+func TestImages(t *testing.T) {
+	bin := os.Getenv("COLOSSE_TEST_ENGINE")
+	if bin == "" {
+		t.Skip("COLOSSE_TEST_ENGINE : chemin d'un llama-server")
+	}
+	t.Setenv("COLOSSE_ENGINE", bin)
+	eye := fixture(t, "mmproj.gguf")
+	f := newFace(t, map[string][]byte{"b-Q4_K_M.gguf": fixture(t, "moe.gguf"), "mmproj-b-Q8_0.gguf": eye, "mmproj-b-F32.gguf": append(bytes.Clone(eye), 0)})
+	dir := t.TempDir()
+	a := start(t, dir, f)
+	id := a.add("Q4_K_M")
+	log := func() string { return strings.Join(a.m.EngineLog(), "\n") }
+	req := M{"model": id, "max_tokens": 8, "messages": picture("image_url")}
+	if c, s := ask(a, "/v1/chat/completions", req); c != 503 || !strings.Contains(s, "Lire les images") {
+		t.Fatalf("sans complément : %d %s", c, s)
+	}
+	if c, s := ask(a, "/api/models/"+id+"/images/find", nil); c != 200 {
+		t.Fatal(c, s)
+	}
+	if i := a.view(id).Images; i.Status != "pause" || i.Size != int64(len(eye)) || i.Done != 0 {
+		t.Fatalf("recherche seule : %+v", i)
+	}
+	f.bad.Store(true)
+	ask(a, "/api/models/"+id+"/images", nil)
+	wait(t, "complément abîmé refusé", func() bool { return a.view(id).Images.Status == "erreur" })
+	f.bad.Store(false)
+	ask(a, "/api/models/"+id+"/images", nil)
+	wait(t, "complément prêt", func() bool { return a.view(id).Images.Status == "pret" })
+	if v := a.view(id); v.Status != "pret" || v.WantVision {
+		t.Errorf("%+v", v)
+	}
+	if c, s := chat(a, id, false, context.Background()); c != 200 || strings.Contains(log(), "--mmproj") {
+		t.Errorf("texte seul : %d %.200s", c, s)
+	}
+	if c, s := ask(a, "/v1/chat/completions", req); c != 200 || !strings.Contains(s, "choices") || !strings.Contains(log(), "--mmproj") {
+		t.Fatalf("image : %d %.400s", c, s)
+	}
+	one := a.m.cur.proc
+	if c, _ := chat(a, id, false, context.Background()); c != 200 || a.m.cur.proc != one {
+		t.Error("rechargé pour rien après une image")
+	}
+	var l struct{ Data []M }
+	a.call("GET", "/v1/models", nil, &l)
+	if l.Data[0]["supports_images"] != true {
+		t.Errorf("%+v", l)
+	}
+	if c, _ := a.call("DELETE", "/api/models/"+id, nil, nil); c != 200 {
+		t.Error(c)
+	}
+	if _, err := os.Stat(filepath.Join(a.m.Models, id)); err == nil {
+		t.Error("dossier gardé après suppression")
+	}
+}
+
+func TestModeleSansImages(t *testing.T) {
+	script(t, fmt.Sprintf(fake, "ok"))
+	a := start(t, t.TempDir(), newFace(t, map[string][]byte{"b-Q4_K_M.gguf": fixture(t, "moe.gguf")}))
+	id := a.add("Q4_K_M")
+	if c, s := ask(a, "/api/models/"+id+"/images", nil); c != 200 || a.view(id).Images.Status != "absent" {
+		t.Fatalf("%d %s %+v", c, s, a.view(id).Images)
+	}
+	if c, s := ask(a, "/v1/chat/completions", M{"model": id, "messages": picture("image_url")}); c != 503 || !strings.Contains(s, "ne sait pas lire les images") {
+		t.Errorf("%d %s", c, s)
 	}
 }

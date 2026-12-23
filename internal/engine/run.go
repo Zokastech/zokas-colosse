@@ -5,6 +5,7 @@ package engine
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -17,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +51,8 @@ func (t *tail) add(s string) {
 }
 func (t *tail) all() []string { t.mu.Lock(); defer t.mu.Unlock(); return append([]string{}, t.l...) }
 
+// Bin est le programme lancé.
+func (p *Proc) Bin() string           { return p.cmd.Path }
 func (p *Proc) Log() []string         { return p.log.all() }
 func (p *Proc) Done() <-chan struct{} { return p.done }
 
@@ -84,7 +88,9 @@ func tries(pl plan.Plan) []try {
 
 // Start charge un modèle et attend qu'il réponde. En cas d'échec, le moteur arrêté
 // est rendu avec l'erreur : son journal aide à comprendre.
-func Start(ctx context.Context, bin, model, alias string, pl plan.Plan, say func(string)) (*Proc, error) {
+//
+// vision est le complément qui lit les images, ou vide.
+func Start(ctx context.Context, bin, model, vision, alias string, pl plan.Plan, say func(string)) (*Proc, error) {
 	var tried []string
 	var last error
 	var dead *Proc // gardé pour montrer son journal
@@ -92,7 +98,14 @@ func Start(ctx context.Context, bin, model, alias string, pl plan.Plan, say func
 		if i > 0 {
 			say("Nouvel essai : " + t.what)
 		}
-		p, err := start(ctx, bin, model, alias, pl, t.args, say)
+		args := t.args
+		if vision != "" {
+			// Le moteur compte lui-même la mémoire du complément.
+			if args = append(slices.Clone(args), "--mmproj", vision); slices.Contains(args, "-ngl") {
+				args = append(args, "--no-mmproj-offload")
+			}
+		}
+		p, err := start(ctx, bin, model, alias, pl, args, say)
 		if err == nil {
 			p.Tries = tried
 			return p, nil
@@ -113,28 +126,46 @@ func Start(ctx context.Context, bin, model, alias string, pl plan.Plan, say func
 var errModel = errors.New("modèle refusé par le moteur")
 
 func start(ctx context.Context, bin, model, alias string, pl plan.Plan, extra []string, say func(string)) (*Proc, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	addr, port, err := free()
 	if err != nil {
 		return nil, err
 	}
-	addr := l.Addr().String()
-	_ = l.Close()
-	_, port, _ := net.SplitHostPort(addr)
-	k := make([]byte, 24)
-	_, _ = rand.Read(k)
-	p := &Proc{URL: "http://" + addr, Key: hex.EncodeToString(k), done: make(chan struct{}), log: &tail{}}
+	key := secret()
 	args := []string{"-m", model, "-a", alias, "--host", "127.0.0.1", "--port", port, "-np", "1", "--jinja", "--no-ui", "--offline",
 		// Par défaut le moteur garde jusqu'à 8 Go d'anciennes discussions : trop pour une petite machine.
 		"--cache-ram", strconv.FormatInt(min(max(pl.Budget>>20/16, 0), 1024), 10)}
-	args = append(args, extra...)
-	p.cmd = exec.Command(bin, args...)
 	// La clé passe par l'environnement : les autres comptes ne la voient pas dans la liste des programmes.
-	p.cmd.Env = append(os.Environ(), "LLAMA_API_KEY="+p.Key, "LD_LIBRARY_PATH="+filepath.Dir(bin)+":"+os.Getenv("LD_LIBRARY_PATH"))
-	p.cmd.Dir = filepath.Dir(bin)
+	return run(ctx, bin, filepath.Dir(bin), addr, key, "/health", append(args, extra...), []string{"LLAMA_API_KEY=" + key}, say)
+}
+
+func free() (addr, port string, err error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", "", err
+	}
+	addr = l.Addr().String()
+	_ = l.Close()
+	_, port, err = net.SplitHostPort(addr)
+	return addr, port, err
+}
+
+func secret() string {
+	k := make([]byte, 24)
+	_, _ = rand.Read(k)
+	return hex.EncodeToString(k)
+}
+
+// run lance un moteur et attend qu'il réponde à l'adresse health.
+func run(ctx context.Context, bin, dir, addr, key, health string, args, env []string, say func(string)) (*Proc, error) {
+	p := &Proc{URL: "http://" + addr, Key: key, done: make(chan struct{}), log: &tail{}}
+	p.cmd = exec.Command(bin, args...)
+	here := filepath.Dir(bin) // ses bibliothèques sont à côté de lui
+	p.cmd.Env = append(append(os.Environ(), env...), "LD_LIBRARY_PATH="+here+":"+os.Getenv("LD_LIBRARY_PATH"), "DYLD_LIBRARY_PATH="+here)
+	p.cmd.Dir = dir
 	group(p.cmd)
 	r, w := io.Pipe()
 	p.cmd.Stdout, p.cmd.Stderr = w, w
-	p.log.add("$ llama-server " + strings.Join(args, " "))
+	p.log.add("$ " + filepath.Base(bin) + " " + strings.Join(args, " "))
 	if err := p.cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -144,6 +175,7 @@ func start(ctx context.Context, bin, model, alias string, pl plan.Plan, extra []
 		defer close(read)
 		s := bufio.NewScanner(r)
 		s.Buffer(make([]byte, 64<<10), 4<<20)
+		s.Split(lines)
 		for s.Scan() {
 			p.log.add(s.Text())
 		}
@@ -172,7 +204,9 @@ func start(ctx context.Context, bin, model, alias string, pl plan.Plan, extra []
 		case <-p.done:
 			return p, explain(p.log.all(), exit)
 		case <-tick.C:
-			if res, err := client.Get(p.URL + "/health"); err == nil {
+			q, _ := http.NewRequest("GET", p.URL+health, nil)
+			q.Header.Set("Authorization", "Bearer "+key)
+			if res, err := client.Do(q); err == nil {
 				res.Body.Close()
 				if res.StatusCode == 200 {
 					return p, nil
@@ -180,6 +214,17 @@ func start(ctx context.Context, bin, model, alias string, pl plan.Plan, extra []
 			}
 		}
 	}
+}
+
+// lines coupe aussi aux retours chariot : les barres de progression n'ont pas de fin de ligne.
+func lines(b []byte, eof bool) (int, []byte, error) {
+	if i := bytes.IndexAny(b, "\r\n"); i >= 0 {
+		return i + 1, b[:i], nil
+	}
+	if eof && len(b) > 0 {
+		return len(b), b, nil
+	}
+	return 0, nil, nil
 }
 
 func explain(log []string, exit error) error {
@@ -193,7 +238,7 @@ func explain(log []string, exit error) error {
 		return false
 	}
 	switch {
-	case has("unknown model architecture"):
+	case has("unknown model architecture", "get sd version from file failed"):
 		return fmt.Errorf("%w : cette famille est trop récente pour le moteur installé. Mettez le moteur à jour", errModel)
 	case has("invalid magic", "failed to read", "corrupted", "missing tensor", "tensor data is not within"):
 		return fmt.Errorf("%w : fichier incomplet ou abîmé", errModel)
@@ -203,7 +248,13 @@ func explain(log []string, exit error) error {
 		return errors.New("mémoire insuffisante")
 	}
 	for _, l := range log { // la première erreur est la cause, les suivantes ses effets
-		if _, m, ok := strings.Cut(l, " E "); ok {
+		_, m, ok := strings.Cut(l, " E ")
+		if !ok {
+			if _, m, ok = strings.Cut(l, "[ERROR]"); !ok {
+				m, ok = strings.CutPrefix(l, "[E] ")
+			}
+		}
+		if ok {
 			m = strings.TrimSpace(strings.Replace(m, "(this warning is normal during memory fitting)", "", 1))
 			return errors.New("le moteur s'est arrêté : " + strings.ToValidUTF8(m[:min(len(m), 300)], ""))
 		}

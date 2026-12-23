@@ -12,7 +12,7 @@
 <body>
 <header class="top"><div class="wrap">
   <p class="brand"><img src="icon.svg" alt="" width="26" height="26">ZOKAS COLOSSE</p>
-  <nav aria-label="Pages"><a href="#discuter">Discuter</a><a href="#modeles">Modèles</a></nav>
+  <nav aria-label="Pages"><a href="#discuter">Discuter</a><a href="#creer">Créer</a><a href="#modeles">Modèles</a></nav>
   <p id="engine"></p>
 </div></header>
 <div id="alert" class="wrap" role="alert" hidden></div>
@@ -25,10 +25,34 @@
     <form id="ask">
       <div id="editing" hidden><span>Vous modifiez un message : la suite sera remplacée.</span><button class="btn text" type="button" id="unedit">Annuler</button></div>
       <ul id="files" aria-label="Fichiers joints"></ul>
+      <div id="eyes" hidden></div>
       <label class="sr" for="q">Votre message</label><textarea id="q" rows="1" placeholder="Écrivez un message"></textarea>
-      <div class="tools"><button class="btn" type="button" id="attach">Joindre un texte</button><input type="file" id="pick" multiple hidden><label class="sr" for="model">Modèle</label><select id="model"></select><span id="pace" class="soft"></span><button class="btn main" id="send">Envoyer</button></div>
+      <div class="tools"><button class="btn" type="button" id="attach-img">Joindre une image</button><input type="file" id="pick-img" accept="image/*" multiple hidden><button class="btn" type="button" id="attach">Joindre un texte</button><input type="file" id="pick" multiple hidden><label class="sr" for="model">Modèle</label><select id="model"></select><span id="pace" class="soft"></span><button class="btn main" id="send">Envoyer</button></div>
     </form>
   </section>
+</main>
+<main id="p-create" class="wrap page" hidden>
+  <section aria-labelledby="g-t">
+    <h1 id="g-t" class="small">Créer une image<br>ou une vidéo.</h1>
+    <form id="make" hidden>
+      <div id="origin" hidden></div>
+      <label class="sr" for="g-prompt">Votre description</label><textarea id="g-prompt" rows="3" maxlength="8000" placeholder="Décrivez la scène : le sujet, le lieu, la lumière, le style."></textarea>
+      <div class="picks">
+        <label>Modèle<select id="g-model"></select></label>
+        <label>Format<select id="g-shape"></select></label>
+        <label>Taille<select id="g-size"><option value="0">Normale</option><option value="1">Brouillon, rapide</option></select></label>
+        <label id="g-sec-l">Durée<select id="g-sec"><option value="2">2 secondes</option><option value="3">3 secondes</option><option value="5">5 secondes</option></select></label>
+        <label>Nombre<select id="g-n"><option>1</option><option>2</option><option>4</option></select></label>
+      </div>
+      <div class="tools"><span id="g-info" class="soft"></span><button class="btn main" id="g-go">Créer</button></div>
+    </form>
+    <p id="g-none" class="empty" hidden>Choisissez d'abord un modèle ci-dessous. Tout se calcule sur cette machine : vos descriptions et vos images n'en sortent pas.</p>
+    <p class="sr" id="g-said" role="status"></p>
+  </section>
+  <section id="g-made" aria-labelledby="t-made" hidden><h2 id="t-made">Vos créations</h2><ul id="g-items"></ul></section>
+  <section aria-labelledby="t-img"><h2 id="t-img">Modèles d'images</h2><ul id="g-image" class="list"></ul></section>
+  <section aria-labelledby="t-vid"><h2 id="t-vid">Modèles de vidéos</h2><ul id="g-video" class="list"></ul>
+    <p class="soft" id="g-engine"></p></section>
 </main>
 <main id="p-models" class="wrap page" hidden>
   <section class="hero">
@@ -36,6 +60,8 @@
     <dl id="machine" aria-label="Votre machine"></dl>
   </section>
   <section aria-labelledby="t-mine"><div class="head"><h2 id="t-mine">Vos modèles</h2><button class="btn" id="unload" hidden>Libérer la mémoire</button></div><div id="mine"></div></section>
+  <section aria-labelledby="t-space" id="space"><div class="head"><div><h2 id="t-space" tabindex="-1">Espace disque</h2><p class="soft" id="s-sum"></p></div></div>
+    <div id="s-held" class="empty" hidden></div><p id="s-done" role="status" class="ok"></p><ul id="s-list" class="list"></ul></section>
   <section aria-labelledby="t-cat">
     <div class="head"><div><h2 id="t-cat">Ajouter un modèle</h2><p class="soft">Chaque version est vérifiée contre la mémoire et le disque de cette machine avant d'être téléchargée.</p></div><button class="btn main" id="advise">Trouver le meilleur pour moi</button></div>
     <div id="advice" aria-live="polite"></div>
@@ -56,7 +82,9 @@
   <label>Créativité<select id="o-temp"><option value="">Choix du modèle</option><option value="0.2">Précise</option><option value="0.7">Équilibrée</option><option value="1.1">Inventive</option></select></label>
   <label>Longueur maximale, en jetons<input id="o-max" type="number" min="16" step="1" placeholder="Sans limite"></label>
   <div class="row"><button class="btn main" value="ok">Enregistrer</button><button class="btn" value="no" formnovalidate>Annuler</button><button class="btn text" type="button" id="export">Exporter la discussion</button></div></form></dialog>
+<dialog id="view" aria-labelledby="v-t"><form method="dialog"><div id="v-media"></div><h2 id="v-t" class="sr">Création</h2><p id="v-prompt"></p><p id="v-facts" class="soft"></p><div class="row" id="v-acts"></div></form></dialog>
 <dialog id="sure"><form method="dialog"><h2 id="sure-t"></h2><p id="sure-p"></p><div class="row"><button class="btn bad" value="yes" id="sure-y"></button><button class="btn" value="no">Annuler</button></div></form></dialog>
 <script src="app.js" type="module"></script>
+<script src="create.js" type="module"></script>
 </body>
 </html>

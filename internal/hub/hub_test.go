@@ -72,7 +72,11 @@ func TestDepotsReels(t *testing.T) {
 		}))
 		cl := &Client{Base: h.URL, HTTP: h.Client()}
 		vs, err := cl.Variants(t.Context(), c.repo)
+		eye, e := cl.Vision(t.Context(), c.repo)
 		h.Close()
+		if e != nil || (eye != nil) != strings.Contains(c.repo, "Qwen3.8") || eye != nil && eye.Files[0].Path != "mmproj-Qwen3.8-Flash-Next-Q8_0.gguf" {
+			t.Errorf("%s : complément d'images %+v %v", c.repo, eye, e)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}

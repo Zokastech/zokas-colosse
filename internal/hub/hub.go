@@ -20,6 +20,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -143,25 +144,127 @@ func (c *Client) json(ctx context.Context, u string, v any) error {
 	return json.NewDecoder(io.LimitReader(res.Body, 32<<20)).Decode(v)
 }
 
-// Variants liste les compressions d'un dépôt, de la plus légère à la plus lourde.
-func (c *Client) Variants(ctx context.Context, repo string) ([]Variant, error) {
+type entry struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+	LFS  *struct {
+		OID string `json:"oid"`
+	} `json:"lfs"`
+}
+
+// tree donne la version actuelle d'un dépôt et ses fichiers.
+func (c *Client) tree(ctx context.Context, repo string) (string, []entry, error) {
 	var info struct {
 		SHA string `json:"sha"`
 	}
 	if err := c.json(ctx, c.Base+"/api/models/"+repo, &info); err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(info.SHA) {
-		return nil, errors.New("Réponse inattendue de Hugging Face.")
+		return "", nil, errors.New("Réponse inattendue de Hugging Face.")
 	}
-	var tree []struct {
-		Path string `json:"path"`
-		Size int64  `json:"size"`
-		LFS  *struct {
-			OID string `json:"oid"`
-		} `json:"lfs"`
+	var l []entry
+	err := c.json(ctx, c.Base+"/api/models/"+repo+"/tree/"+info.SHA+"?recursive=true", &l)
+	return info.SHA, l, err
+}
+
+// Vision cherche le complément qui permet à un modèle de lire les images
+// (« mmproj »). nil : ce modèle n'en a pas.
+func (c *Client) Vision(ctx context.Context, repo string) (*Variant, error) {
+	sha, tree, err := c.tree(ctx, repo)
+	if err != nil {
+		return nil, err
 	}
-	if err := c.json(ctx, c.Base+"/api/models/"+repo+"/tree/"+info.SHA+"?recursive=true", &tree); err != nil {
+	name := strings.TrimSuffix(strings.ToLower(path.Base(repo)), "-gguf")
+	var best *Variant
+	top := 0
+	for _, f := range tree {
+		low := strings.ToLower(path.Base(f.Path))
+		if !strings.HasSuffix(low, ".gguf") || !strings.Contains(low, "mmproj") || f.LFS == nil || !safe(f.Path) || reSplit.MatchString(f.Path) {
+			continue
+		}
+		q := ""
+		if m := reQuant.FindStringSubmatch(strings.TrimSuffix(f.Path, path.Ext(f.Path))); m != nil {
+			q = strings.ToUpper(m[1])
+		}
+		// Huit bits suffisent ; les versions 32 bits pèsent quatre fois plus pour rien.
+		n := map[string]int{"Q8_0": 5, "F16": 4, "BF16": 3, "F32": 1}[q]
+		if n == 0 {
+			n = 2
+		}
+		if strings.Contains(low, name) { // un dépôt peut réunir plusieurs modèles
+			n += 10
+		}
+		if n > top {
+			top, best = n, &Variant{Repo: repo, Commit: sha, Quant: q, Files: []Remote{{f.Path, f.Size, f.LFS.OID}}, Size: f.Size}
+		}
+	}
+	return best, nil
+}
+
+// Media dit si un dépôt contient un modèle d'images, de vidéos ou de son, que le
+// moteur de texte ne sait pas lire. Vide : modèle de texte, ou inconnu.
+func (c *Client) Media(ctx context.Context, repo string) (string, error) {
+	var info struct {
+		Task string `json:"pipeline_tag"`
+		GGUF struct {
+			Arch string `json:"architecture"`
+		} `json:"gguf"`
+	}
+	if err := c.json(ctx, c.Base+"/api/models/"+repo, &info); err != nil {
+		return "", err
+	}
+	_, to, _ := strings.Cut(info.Task, "-to-")
+	switch {
+	case strings.HasSuffix(to, "video") || slices.Contains([]string{"wan", "ltxv", "hyvid"}, info.GGUF.Arch):
+		return "video", nil
+	case strings.HasSuffix(to, "image") || slices.Contains([]string{"flux", "sd1", "sd3", "sdxl", "qwen_image", "lumina2"}, info.GGUF.Arch):
+		return "image", nil
+	case strings.HasSuffix(to, "audio") || strings.HasSuffix(to, "speech"):
+		return "son", nil
+	}
+	return "", nil
+}
+
+// Converted cherche les dépôts qui publient ce modèle au format GGUF, les plus
+// utilisés d'abord.
+func (c *Client) Converted(ctx context.Context, repo string) (out []string) {
+	var l []struct {
+		ID   string   `json:"id"`
+		Tags []string `json:"tags"`
+	}
+	from := "base_model:quantized:" + repo
+	q := url.Values{"filter": {from}, "sort": {"downloads"}, "limit": {"40"}}
+	if c.json(ctx, c.Base+"/api/models?"+q.Encode(), &l) != nil {
+		return nil // une simple aide : son absence ne change pas la réponse
+	}
+	for _, x := range l {
+		// Le filtre du site n'est pas garanti : l'étiquette est revérifiée ici.
+		if len(out) < 3 && reRepo.MatchString(x.ID) && slices.Contains(x.Tags, "gguf") && slices.ContainsFunc(x.Tags, func(t string) bool { return strings.EqualFold(t, from) }) {
+			out = append(out, x.ID)
+		}
+	}
+	return out
+}
+
+// Pick prend un seul fichier d'un dépôt, dans sa version actuelle.
+func (c *Client) Pick(ctx context.Context, repo, file string) (Variant, error) {
+	sha, tree, err := c.tree(ctx, repo)
+	if err != nil {
+		return Variant{}, err
+	}
+	for _, f := range tree {
+		if f.Path == file && f.LFS != nil && safe(f.Path) {
+			return Variant{Repo: repo, Commit: sha, Quant: file, Files: []Remote{{f.Path, f.Size, f.LFS.OID}}, Size: f.Size}, nil
+		}
+	}
+	return Variant{}, permanent{fmt.Sprintf("Le fichier %s n'est plus publié dans %s. Mettez COLOSSE à jour.", file, repo)}
+}
+
+// Variants liste les compressions d'un dépôt, de la plus légère à la plus lourde.
+func (c *Client) Variants(ctx context.Context, repo string) ([]Variant, error) {
+	sha, tree, err := c.tree(ctx, repo)
+	if err != nil {
 		return nil, err
 	}
 	by := map[string]*Variant{}
@@ -186,7 +289,7 @@ func (c *Client) Variants(ctx context.Context, repo string) ([]Variant, error) {
 		}
 		v := by[stem]
 		if v == nil {
-			v = &Variant{Repo: repo, Commit: info.SHA, Quant: q}
+			v = &Variant{Repo: repo, Commit: sha, Quant: q}
 			by[stem], parts[stem] = v, n
 		}
 		v.Files = append(v.Files, Remote{f.Path, f.Size, f.LFS.OID})
@@ -420,7 +523,7 @@ func (c *Client) file(ctx context.Context, v Variant, f Remote, dst string, p *P
 	if err := errors.Join(out.Sync(), out.Close()); err != nil {
 		return err
 	}
-	if err := os.Rename(part, dst); err != nil {
+	if err := Rename(part, dst); err != nil {
 		return err
 	}
 	_ = os.Remove(mark)
@@ -501,7 +604,20 @@ func write(name string, b []byte) error {
 	if err := os.WriteFile(tmp, b, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, name)
+	return Rename(tmp, name)
+}
+
+// Rename insiste un peu : Windows refuse de remplacer un fichier qu'un autre
+// programme lit, le nôtre ou un antivirus.
+func Rename(from, to string) error {
+	var err error
+	for i := range 60 {
+		if err = os.Rename(from, to); err == nil || runtime.GOOS != "windows" || errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		time.Sleep(time.Duration(min(i+1, 10)) * 5 * time.Millisecond)
+	}
+	return err
 }
 
 // WriteJSON enregistre v de la même façon.

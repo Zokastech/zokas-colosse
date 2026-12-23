@@ -49,6 +49,23 @@ func TestPlan(t *testing.T) {
 	}
 }
 
+// TestPetitPC : un vrai PC, Windows 10 en 32 bits, 2,41 Go utilisables.
+func TestPetitPC(t *testing.T) {
+	pc := hw.Machine{RAM: 2588000000, Bits: 32, DiskFree: 50 * g, DiskSpeed: 8e7}
+	small := gguf.Info{Total: 532517120, Fixed: 532517120, Layers: 24, Context: 262144, KVPerToken: 12 << 10}
+	if p := Make(small, pc, 0, 0); p.Mode != Memory || p.Context < 4096 {
+		t.Errorf("%+v", p)
+	}
+	big := small
+	big.Total, big.Fixed = 1280835840, 1280835840
+	if p := Make(big, pc, 0, 0); p.Mode == Memory {
+		t.Errorf("%+v", p)
+	}
+	if b := Budget(hw.Machine{RAM: 8 * g, Bits: 32}); b > 3*g/2 {
+		t.Error(b)
+	}
+}
+
 // TestMacReel : fichier et machine d'une vraie panne (Mac M5, 16 Go).
 func TestMacReel(t *testing.T) {
 	m := hw.Machine{RAM: 17179869184, Unified: true, DiskFree: 67897913344, DiskSpeed: 6.39e9}

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,6 +27,7 @@ type Machine struct {
 	VRAM      int64   `json:"vram"`    // carte graphique séparée ; 0 sur Apple Silicon
 	Unified   bool    `json:"unified"` // mémoire partagée entre processeur et carte graphique
 	DiskFree  int64   `json:"disk_free"`
+	Bits      int     `json:"bits"`       // 32 ou 64, ceux du programme
 	DiskSpeed float64 `json:"disk_speed"` // octets par seconde ; 0 : pas encore mesurée
 }
 
@@ -33,6 +35,7 @@ func Detect(dir string) Machine {
 	m := Machine{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU()}
 	m.Unified = m.OS == "darwin" && m.Arch == "arm64"
 	detect(&m)
+	m.Bits = strconv.IntSize
 	m.DiskFree = Free(dir)
 	return m
 }
@@ -49,6 +52,32 @@ func Free(dir string) int64 {
 		}
 		dir = p
 	}
+}
+
+var (
+	heldMu sync.Mutex
+	heldAt time.Time
+	heldIs int64
+)
+
+// Held est la place que le système retient encore, et dit pouvoir rendre. La
+// question est lente : la réponse sert vingt secondes.
+func Held(dir string) int64 {
+	heldMu.Lock()
+	defer heldMu.Unlock()
+	if time.Since(heldAt) > 20*time.Second {
+		heldIs, heldAt = held(dir), time.Now()
+	}
+	return heldIs
+}
+
+// Release lui demande de la rendre.
+func Release(ctx context.Context, n int64) error {
+	err := release(ctx, n)
+	heldMu.Lock()
+	heldAt = time.Time{}
+	heldMu.Unlock()
+	return err
 }
 
 const (

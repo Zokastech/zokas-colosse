@@ -41,12 +41,16 @@ const (
 	gib = 1 << 30
 	// Reserve est la place toujours laissée libre : un disque plein bloque macOS.
 	Reserve = 10 * gib
-	compute = 3 * gib / 2 // tampons de calcul du moteur
 )
 
 // Budget est la mémoire que le modèle peut prendre sans étouffer le système.
 func Budget(m hw.Machine) int64 {
-	b := m.RAM - max(3*gib, m.RAM/5)
+	// Sous 6 Go, garder 3 Go ne laisserait rien : le système et le modèle partagent.
+	b := m.RAM - max(min(3*gib, m.RAM/2), m.RAM/5)
+	if m.Bits == 32 {
+		// Un programme 32 bits ne voit que 2 Go, système compris.
+		b = min(b, 5*gib/4)
+	}
 	if m.Unified {
 		// macOS limite ce que la puce graphique peut réserver.
 		lim := m.RAM * 2 / 3
@@ -57,6 +61,9 @@ func Budget(m hw.Machine) int64 {
 	}
 	return max(b, 0) + m.VRAM*9/10
 }
+
+// compute est la place des tampons de calcul du moteur : moindre pour un petit modèle.
+func compute(total int64) int64 { return min(max(total/2, gib/4), 3*gib/2) }
 
 // Make calcule le plan. have est la part déjà téléchargée ; ctx à 0 laisse choisir.
 func Make(in gguf.Info, m hw.Machine, have int64, ctx int) Plan {
@@ -85,7 +92,7 @@ func Make(in gguf.Info, m hw.Machine, have int64, ctx int) Plan {
 	for i, c := range sizes {
 		c = min(c, limit)
 		p.Context = c
-		p.Fixed = in.Fixed + compute + in.KVPerToken*int64(c)
+		p.Fixed = in.Fixed + compute(in.Total) + in.KVPerToken*int64(c)
 		// Le contexte cède la place avant le modèle : au plus un huitième du budget.
 		if p.Fixed+in.Expert <= p.Budget || in.KVPerToken*int64(c) <= p.Budget/8 || i == len(sizes)-1 {
 			break
@@ -105,7 +112,7 @@ func Make(in gguf.Info, m hw.Machine, have int64, ctx int) Plan {
 	case in.Expert > 0:
 		p.Mode = Never
 		p.Text = fmt.Sprintf("Sa partie fixe demande %s de mémoire, et %s sont disponibles pour un modèle.", GB(p.Fixed), GB(p.Budget))
-	case in.KVPerToken*int64(p.Context)+compute+in.Fixed/int64(max(in.Layers, 1)) > p.Budget:
+	case in.KVPerToken*int64(p.Context)+compute(in.Total)+in.Fixed/int64(max(in.Layers, 1)) > p.Budget:
 		p.Mode = Never
 		p.Text = "Même une seule de ses couches ne tient pas en mémoire avec son contexte."
 	default:

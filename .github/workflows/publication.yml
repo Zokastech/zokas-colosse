@@ -12,6 +12,7 @@ jobs:
         with: { go-version-file: go.mod, cache: false }
       - run: make test
       - run: make dist VERSION="${GITHUB_REF_NAME#v}"
+      - run: sudo apt-get update -qq && sudo apt-get install -y -q g++-mingw-w64-i686-posix cmake zip && bash tools/win32/paquet.sh
       - uses: actions/attest-build-provenance@v4
         with: { subject-path: dist/colosse-* }
       - run: |

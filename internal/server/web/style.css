@@ -116,12 +116,37 @@ nav a:hover{color:#fff}nav a[aria-current]{color:#fff;background:#ffffff1f}
 #ask:focus-within{border-color:var(--coal);box-shadow:0 0 0 1px var(--coal)}
 #ask textarea{display:block;width:100%;border:0;outline:0;resize:none;field-sizing:content;min-height:42px;max-height:34dvh;padding:8px}
 .tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px}
-.tools select{max-width:260px;min-height:38px;padding:6px 10px;border-color:#17130f45}.tools #pace{font-size:.93rem}.tools #send{margin-left:auto}
+.tools select{max-width:200px;min-height:38px;padding:6px 10px;border-color:#17130f45}.tools #pace{font-size:.93rem}.tools #send{margin-left:auto}
 #files{display:flex;flex-wrap:wrap;gap:6px}#files li{display:flex;align-items:center;background:var(--paper);border-radius:8px;padding:2px 2px 2px 12px;margin-bottom:4px;overflow-wrap:anywhere}
+#files img{height:34px;width:34px;object-fit:cover;border-radius:6px;margin:3px 8px 3px -6px}
+#eyes{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;background:#ffd9bd;border-radius:8px;padding:9px 12px;margin:2px 0 4px}#eyes[hidden]{display:none}#eyes p{flex:1 1 260px}
+.pic{max-width:min(100%,380px);max-height:320px;border-radius:12px;border:1px solid var(--rule)}
 #editing{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;padding-left:8px;color:var(--soft)}
 #opts label{display:grid;gap:5px;font-weight:600}#opts label>*{font-weight:400}#opts small{color:var(--soft);font-size:.92rem}#opts textarea{resize:vertical}
+#t-space:focus-visible{outline:0}.size{min-width:78px;text-align:right;white-space:nowrap}#s-held{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;margin-bottom:12px}#s-held[hidden]{display:none}#s-held p{flex:1 1 320px}#s-done:not(:empty){margin-bottom:12px}
+/* Créer */
+h1.small{font-size:clamp(1.9rem,4.6vw,2.7rem);margin-bottom:22px}
+.link{display:inline-flex;align-items:center;text-decoration:none;margin-top:10px}
+#make{border:1px solid #17130f80;border-radius:14px;padding:12px}
+#make:focus-within{border-color:var(--coal);box-shadow:0 0 0 1px var(--coal)}
+#g-prompt{display:block;width:100%;border:0;outline:0;resize:none;field-sizing:content;min-height:92px;max-height:40dvh;padding:8px;font-size:1.06rem}
+.picks{display:flex;flex-wrap:wrap;gap:10px;padding:8px}
+.picks label{display:grid;gap:4px;color:var(--soft);font-size:.93rem;flex:1 1 140px;min-width:0}.picks select{color:var(--coal);font-size:.97rem;min-height:40px}
+#make .tools{padding:4px 8px}#make #g-go{margin-left:auto}#g-info{flex:1 1 240px}
+#origin{display:flex;flex-wrap:wrap;align-items:center;gap:12px;background:var(--paper);border-radius:10px;padding:8px 10px;margin-bottom:6px}#origin[hidden]{display:none}
+#origin img{height:52px;width:auto;border-radius:6px}#origin p{flex:1 1 200px}
+#g-items{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:16px;margin-top:14px;align-items:start}
+.made{display:block;width:100%;padding:0;border:0;border-radius:12px;overflow:hidden;background:var(--paper);cursor:pointer}
+.made img,.made video{display:block;width:100%;height:auto}
+.doing{display:grid;align-content:end;gap:6px;background:var(--paper);border-radius:12px;padding:14px;overflow-wrap:anywhere}
+.doing .bar{background:#17130f1f;margin:2px 0}
+.cut{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;margin-top:7px;font-size:.95rem}
+#view{width:min(980px,100% - 32px);padding:18px}#v-media{display:grid;justify-items:center;background:var(--paper);border-radius:10px;overflow:hidden}
+#v-media img,#v-media video{display:block;max-width:100%;max-height:62dvh}#v-prompt{overflow-wrap:anywhere;max-height:7.5em;overflow:auto}
+#t-img+ul,#t-vid+ul{margin-top:12px}#g-engine{margin-top:12px}
+.list a{color:#8a3a08}
 @media (max-width:760px){
-  #engine{display:none}nav{margin-right:0}
+  #engine{display:none}nav{margin-right:0}nav a{padding:7px 9px}#g-items{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
   .brand{font-size:0;gap:0}
   #p-chat{grid-template-columns:minmax(0,1fr);position:relative}
   #side{display:none}#side.on{display:flex;position:absolute;inset:59px 0 0;z-index:2}

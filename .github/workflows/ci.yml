@@ -9,7 +9,7 @@ jobs:
       fail-fast: false
       matrix: { os: [ubuntu-latest, macos-latest, windows-latest] }
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os == 'windows-latest' }} # Windows: not verified yet
+    continue-on-error: ${{ matrix.os == 'windows-latest' }} # Windows: tried in a simulator only
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7

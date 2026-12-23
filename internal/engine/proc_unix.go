@@ -18,5 +18,5 @@ func kill(c *exec.Cmd)      { _ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL) 
 
 func isEngine(pid int) bool {
 	b, err := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(pid)).Output()
-	return err == nil && strings.Contains(string(b), "llama-server")
+	return err == nil && (strings.Contains(string(b), "llama-server") || strings.Contains(string(b), "sd-server"))
 }

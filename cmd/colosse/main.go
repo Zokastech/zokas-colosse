@@ -44,6 +44,7 @@ Réglages, par variables d'environnement :
   COLOSSE_HOSTS     noms d'hôte acceptés, séparés par des virgules
   COLOSSE_IDLE      temps avant de libérer la mémoire (15m)
   COLOSSE_ENGINE    votre propre llama-server
+  COLOSSE_STUDIO    votre propre sd-server, pour les images et les vidéos
   HF_ENDPOINT       miroir de Hugging Face
   HF_TOKEN          jeton Hugging Face, pour les modèles à accès restreint
 `
@@ -151,8 +152,13 @@ func serve(ctx context.Context, browse bool) error {
 		return err
 	}
 	engine.Reap()
+	art, err := server.NewStudio(m)
+	if err != nil {
+		return err
+	}
 	m.Start()
-	s := &server.Server{M: m, Key: key, Beat: 10 * time.Second}
+	art.Start()
+	s := &server.Server{M: m, Art: art, Key: key, Beat: 10 * time.Second}
 	for h := range strings.SplitSeq(os.Getenv("COLOSSE_HOSTS"), ",") {
 		if h = strings.TrimSpace(h); h != "" {
 			s.Hosts = append(s.Hosts, h)

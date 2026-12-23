@@ -1,6 +1,6 @@
 // Copyright 2026 ZokasTech
 // SPDX-License-Identifier: Apache-2.0
-import { $, el, dec, api, key, alertBox, btn, sure, speed, app } from "./lib.js";
+import { $, el, go as gb, dec, api, key, alertBox, btn, sure, speed, app } from "./lib.js";
 import { md, plain } from "./md.js";
 
 const blank = () => ({ id: "", title: "", model: "", system: "", think: "", temp: "", max: "", from: 0, messages: [] });
@@ -13,9 +13,10 @@ const save = async c => { try { await api("PUT", "/api/chats/" + c.id, c); const
 
 // ---- Pages ----
 function route() {
-  const h = location.hash, chat = h === "#discuter" || h !== "#modeles" && ready().length > 0;
-  $("p-chat").hidden = !chat; $("p-models").hidden = chat; document.body.classList.toggle("fixed", chat);
-  for (const a of document.querySelectorAll("nav a")) { if ((a.hash === "#discuter") === chat) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }
+  const pages = { "#discuter": "p-chat", "#creer": "p-create", "#modeles": "p-models" }, h = pages[location.hash] ? location.hash : ready().length > 0 ? "#discuter" : "#modeles";
+  for (const [k, id] of Object.entries(pages)) $(id).hidden = k !== h;
+  document.body.classList.toggle("fixed", h === "#discuter");
+  for (const a of document.querySelectorAll("nav a")) { if (a.hash === h) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }
 }
 addEventListener("hashchange", route);
 export function chatWith(id) { C = { ...blank(), model: id }; store("modele", id); reset(); location.hash = "discuter"; route(); $("q").focus(); }
@@ -52,11 +53,31 @@ export function chatState() {
   if (sig !== listed) { listed = sig; $("model").replaceChildren(...l.map(x => el("option", { value: x.id, selected: x.id === C.model }, x.id + (x.loaded ? " (chargé)" : "")))); if (chosen !== C.model + l.length) { chosen = C.model + l.length; if (!C.messages.length) drawTalk(); } }
   const x = l.find(x => x.id === C.model);
   $("model").hidden = !x; $("pace").textContent = x ? speed(x.plan, x.speed) : "";
-  $("q").disabled = $("attach").disabled = !x; $("send").disabled = !x;
+  $("q").disabled = $("attach").disabled = $("attach-img").disabled = !x; $("send").disabled = !x || !runs.has(C.id) && files.some(f => f.image) && x.images.status !== "pret";
+  drawEyes(x);
   $("send").textContent = runs.has(C.id) ? "Arrêter" : "Envoyer";
   route();
 }
-$("model").onchange = e => { C.model = e.target.value; C.from = 0; store("modele", C.model); if (C.id && !runs.has(C.id)) save(C); chatState(); };
+/** Ce qui manque au modèle pour lire l'image jointe : dit avant l'envoi, avec sa taille. */
+let eyes = "", lost = false;
+function drawEyes(x) {
+  const i = x?.images, show = !!x && files.some(f => f.image) && i.status !== "pret", sig = show ? JSON.stringify([x.id, i, lost]) : "";
+  if (sig === eyes) return; eyes = sig; $("eyes").hidden = !show; if (!show) return;
+  const pull = l => btn(l, async () => { await api("POST", `/api/models/${x.id}/images`); await app.tick(); }, "main"), size = i.size ? ` (${gb(i.size)})` : "";
+  $("eyes").replaceChildren(...{
+    "": () => lost ? [el("p", {}, "Impossible de savoir si ce modèle lit les images : Hugging Face ne répond pas."), btn("Réessayer", look, "main")] : [el("p", {}, "COLOSSE regarde si ce modèle sait lire les images…")],
+    absent: () => [el("p", {}, "Ce modèle ne lit pas les images. Retirez l'image, ou choisissez un autre modèle.")],
+    pause: () => [el("p", {}, i.done ? "Le complément qui lit les images n'est pas téléchargé en entier." : `Pour lire les images, ce modèle a besoin d'un complément à télécharger une seule fois${size}.`), pull(i.done ? "Reprendre" : "Télécharger")],
+    erreur: () => [el("p", { class: "no" }, i.error), pull("Réessayer")],
+  }[i.status]?.() || [el("p", {}, `${i.status === "verification" ? "Vérification" : "Téléchargement"} du complément pour les images : ${Math.floor(i.done / i.size * 100)} %. Vous pourrez envoyer ensuite.`)]);
+}
+/** Cherche une fois si le modèle lit les images. */
+const asked = new Set();
+async function look() {
+  const x = ready().find(x => x.id === C.model); if (!x || x.images.status || asked.has(x.id)) return;
+  asked.add(x.id); try { await api("POST", `/api/models/${x.id}/images/find`); lost = false; } catch (e) { lost = true; alertBox(e.message); } finally { asked.delete(x.id); await app.tick().catch(() => {}); }
+}
+$("model").onchange = e => { C.model = e.target.value; C.from = 0; store("modele", C.model); if (C.id && !runs.has(C.id)) save(C); chatState(); if (files.some(f => f.image)) look(); };
 
 // ---- Messages ----
 const flip = new WeakSet(); // messages montrés à l'inverse du réglage général
@@ -68,8 +89,8 @@ const note = m => [m.model, m.n && `${m.n} jetons`, m.speed && `${dec(m.speed)} 
 const copy = t => { const b = btn("Copier", async () => { await navigator.clipboard.writeText(t); b.textContent = "Copié"; setTimeout(() => (b.textContent = "Copier"), 1500); }, "text"); return b; };
 function bubble(m, i) {
   const said = m.role === "user" ? plain(m.content, asCode(m)) : md(m.content, asCode(m));
-  if (m.role === "user") return el("div", { class: "turn me" }, (m.files || []).map(f => el("details", {}, el("summary", {}, f.name), el("pre", { class: "log", tabIndex: 0 }, f.text))), m.content && el("p", {}, said.nodes),
-    !runs.has(C.id) && el("div", { class: "under" }, copy(m.content), said.math && swap(m, i), btn("Modifier", async () => { editing = i; files = [...(m.files || [])]; $("q").value = m.content; drawFiles(); $("q").focus(); }, "text")));
+  if (m.role === "user") return el("div", { class: "turn me" }, (m.files || []).map(f => f.image ? el("img", { class: "pic", src: f.image, alt: f.name }) : el("details", {}, el("summary", {}, f.name), el("pre", { class: "log", tabIndex: 0 }, f.text))), m.content && el("p", {}, said.nodes),
+    !runs.has(C.id) && el("div", { class: "under" }, copy(m.content), said.math && swap(m, i), btn("Modifier", async () => { editing = i; files = [...(m.files || [])]; $("q").value = m.content; drawFiles(); chatState(); $("q").focus(); }, "text")));
   const run = runs.get(C.id), live = run?.m === m, last = i === C.messages.length - 1;
   return el("div", { class: "turn" }, m.think && el("details", { class: "think", open: live && !m.content }, el("summary", {}, live && !m.content ? "Réfléchit…" : "Réflexion"), el("div", {}, plain(m.think, asCode(m)).nodes)),
     el("div", { class: "md" }, said.nodes), m.error && el("p", { class: "no" }, m.error),
@@ -93,33 +114,50 @@ function live(run) {
   run.timer = setTimeout(() => { run.timer = 0; if (C !== run.c || runs.get(C.id) !== run) return; const l = $("talk").lastElementChild, open = l?.querySelector(".think")?.open, i = C.messages.length - 1, b = bubble(run.m, i), d = b.querySelector(".think"); if (d && open !== undefined) d.open = open && !(run.m.content && !run.folded); if (run.m.content) run.folded = true; l?.replaceWith(b); if (stick) $("talk").scrollTop = $("talk").scrollHeight; }, 100);
 }
 
-// ---- Fichiers texte ----
-const MAX = 1 << 20;
+// ---- Fichiers joints ----
+const MAX = 1 << 20, SIDE = 1600;
+const isImage = f => /^image\//.test(f.type) || /\.(heic|heif|avif|webp|png|jpe?g|gif|bmp)$/i.test(f.name);
+/** Une image est réduite et réécrite : plus rapide à lire, et sans le lieu ni la date de la photo. */
+async function picture(f) {
+  const b = await createImageBitmap(f), k = Math.min(1, SIDE / Math.max(b.width, b.height)), c = el("canvas", { width: Math.max(1, Math.round(b.width * k)), height: Math.max(1, Math.round(b.height * k)) }), g = c.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.imageSmoothingQuality = "high"; g.drawImage(b, 0, 0, c.width, c.height); b.close();
+  return c.toDataURL("image/jpeg", .9);
+}
 async function add(list) {
   alertBox(""); const bad = [];
   for (const f of list) {
+    if (isImage(f)) { try { files.push({ name: f.name || "image", image: await picture(f) }); } catch { bad.push(`${f.name} est une image que ce navigateur ne sait pas ouvrir : enregistrez-la en JPEG ou en PNG`); } continue; }
     if (f.size > MAX) { bad.push(`${f.name} dépasse 1 Mo`); continue; }
     let t; try { t = new TextDecoder("utf-8", { fatal: true }).decode(await f.arrayBuffer()); } catch { t = "\0"; }
     if (t.includes("\0")) bad.push(`${f.name} n'est pas un fichier texte`); else files.push({ name: f.name, text: t });
   }
-  if (bad.length) alertBox(bad.join(". ") + ". COLOSSE lit le texte, le code et les tableaux CSV, pas encore les PDF ni les images.");
-  drawFiles();
+  if (bad.length) alertBox(bad.join(". ") + ". COLOSSE lit le texte, le code, les tableaux CSV et les images, pas encore les PDF.");
+  drawFiles(); chatState(); if (files.some(f => f.image)) look();
 }
-function drawFiles() { $("editing").hidden = editing < 0; $("files").replaceChildren(...files.map((f, i) => el("li", {}, f.name, el("button", { type: "button", class: "x", ariaLabel: `Retirer ${f.name}`, onclick: () => { files.splice(i, 1); drawFiles(); } }, "×")))); }
+function drawFiles() { $("editing").hidden = editing < 0; $("files").replaceChildren(...files.map((f, i) => el("li", {}, f.image && el("img", { src: f.image, alt: "" }), f.name, el("button", { type: "button", class: "x", ariaLabel: `Retirer ${f.name}`, onclick: () => { files.splice(i, 1); drawFiles(); chatState(); } }, "×")))); }
 $("attach").onclick = () => $("pick").click();
-$("pick").onchange = async e => { await add([...e.target.files]); e.target.value = ""; };
+$("attach-img").onclick = () => $("pick-img").click();
+$("pick").onchange = $("pick-img").onchange = async e => { await add([...e.target.files]); e.target.value = ""; };
 $("room").ondragover = e => e.preventDefault();
 $("room").ondrop = e => { e.preventDefault(); if (e.dataTransfer.files.length && !$("q").disabled) add([...e.dataTransfer.files]); };
 $("q").onpaste = e => { if (e.clipboardData.files.length) { e.preventDefault(); add([...e.clipboardData.files]); } };
-$("unedit").onclick = () => { editing = -1; files = []; $("q").value = ""; drawFiles(); };
+$("unedit").onclick = () => { editing = -1; files = []; $("q").value = ""; drawFiles(); chatState(); };
 
 // ---- Envoi ----
-const full = m => { const fence = t => { let f = "```"; while (t.includes(f)) f += "`"; return f; }; return [...(m.files || []).map(f => `Fichier « ${f.name} » :\n${fence(f.text)}\n${f.text}\n${fence(f.text)}`), m.content].filter(Boolean).join("\n\n"); };
+const full = m => { const fence = t => { let f = "```"; while (t.includes(f)) f += "`"; return f; }; return [...(m.files || []).map(f => f.image ? `[Image : ${f.name}]` : `Fichier « ${f.name} » :\n${fence(f.text)}\n${f.text}\n${fence(f.text)}`), m.content].filter(Boolean).join("\n\n"); };
+// Une image compte pour environ deux mille jetons.
+const weight = m => full(m).length + 6000 * (m.files || []).filter(f => f.image).length;
+/** Le message tel que le modèle le reçoit : images à part, si le modèle sait les lire. */
+function sent(m, sees) {
+  const pics = (m.files || []).filter(f => f.image); if (!pics.length || !sees) return full(m);
+  const text = full({ ...m, files: m.files.filter(f => !f.image) });
+  return [...pics.map(f => ({ type: "image_url", image_url: { url: f.image } })), ...(text ? [{ type: "text", text }] : [])];
+}
 $("q").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!runs.has(C.id)) $("ask").requestSubmit(); } };
 $("ask").onsubmit = e => {
   e.preventDefault();
   const run = runs.get(C.id); if (run) { run.ctl.abort(); return; }
-  const text = $("q").value.trim(); if (!text && !files.length || !C.model) return;
+  const text = $("q").value.trim(); if (!text && !files.length || !C.model || $("send").disabled) return;
   if (editing >= 0) { C.messages.splice(editing); C.from = Math.min(C.from, Math.max(0, editing - 1)); }
   const f = files; $("q").value = ""; files = []; editing = -1; drawFiles(); post(text, f);
 };
@@ -142,8 +180,8 @@ async function go(c) {
       try { await answer(run); break; } catch (x) {
         if (!x.over || tries > 5) throw x;
         // Discussion trop longue : oublier les plus anciens messages, d'un coup assez pour quelques échanges.
-        const past = c.messages.slice(c.from, -1), size = past.reduce((n, y) => n + full(y).length, 0); let drop = size * (1 - x.over[1] * .6 / x.over[0]), i = c.from;
-        while (drop > 0 && i < c.messages.length - 2) drop -= full(c.messages[i++]).length;
+        const past = c.messages.slice(c.from, -1), size = past.reduce((n, y) => n + weight(y), 0); let drop = size * (1 - x.over[1] * .6 / x.over[0]), i = c.from;
+        while (drop > 0 && i < c.messages.length - 2) drop -= weight(c.messages[i++]);
         while (i < c.messages.length - 2 && c.messages[i].role !== "user") i++;
         if (i === c.from || c.messages[i].role !== "user") throw new Error(`Message trop long : ${x.over[0].toLocaleString("fr-FR")} jetons, et ce modèle en lit ${x.over[1].toLocaleString("fr-FR")} au plus. Raccourcissez-le, ou augmentez le contexte dans Modèles.`);
         c.from = i;
@@ -159,7 +197,8 @@ async function go(c) {
 const clash = e => { const x = new Error(e.message); if (e.type === "exceed_context_size_error" && e.n_ctx) x.over = [e.n_prompt_tokens, e.n_ctx]; return x; };
 async function answer(run) {
   const { c, m } = run;
-  const past = c.messages.slice(c.from, -1).filter(x => x.role === "user" || x.content).map(x => ({ role: x.role, content: full(x) }));
+  const sees = app.S?.models.find(x => x.id === c.model)?.images.status === "pret";
+  const past = c.messages.slice(c.from, -1).filter(x => x.role === "user" || x.content).map(x => ({ role: x.role, content: sent(x, sees) }));
   const body = { model: c.model, stream: true, return_progress: true, messages: [...(c.system ? [{ role: "system", content: c.system }] : []), ...past], ...(c.temp ? { temperature: +c.temp } : {}), ...(c.max ? { max_tokens: +c.max } : {}), ...(c.think ? { reasoning_effort: c.think } : {}) };
   const r = await fetch("/v1/chat/completions", { method: "POST", signal: run.ctl.signal, headers: { "Content-Type": "application/json", ...(key ? { Authorization: "Bearer " + key } : {}) }, body: JSON.stringify(body) }).catch(x => { throw run.ctl.signal.aborted ? x : new Error("COLOSSE ne répond plus. Relancez-le."); });
   if (!r.ok) { const e = (await r.json().catch(() => ({}))).error; throw e ? clash(e) : new Error(`Erreur ${r.status}`); }

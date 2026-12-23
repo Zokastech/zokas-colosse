@@ -5,9 +5,11 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -15,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -33,6 +36,7 @@ var webFS embed.FS
 
 type Server struct {
 	M     *Manager
+	Art   *Studio
 	Key   string // exigée si COLOSSE écoute hors de cette machine
 	Hosts []string
 	Beat  time.Duration // intervalle des signes de vie pendant l'attente
@@ -73,7 +77,7 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 		api := strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/v1/")
 		if api && s.Key != "" {
 			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -105,7 +109,7 @@ func (s *Server) Handler() http.Handler {
 			v, err := f(r)
 			if err != nil {
 				code := 409
-				if errors.Is(err, errMissing) || errors.Is(err, errNoChat) {
+				if errors.Is(err, errMissing) || errors.Is(err, errNoChat) || errors.Is(err, errNoCreation) {
 					code = 404
 				}
 				refuse(w, code, err.Error())
@@ -131,12 +135,22 @@ func (s *Server) Handler() http.Handler {
 		if err != nil {
 			return nil, err
 		}
+		// Sans cela, un modèle vidéo serait refusé pour une mauvaise raison, ou
+		// téléchargé pour rien.
+		if k, err := m.Hub.Media(r.Context(), repo); err != nil {
+			return nil, err
+		} else if k != "" {
+			return nil, errors.New(media[k])
+		}
 		vs, err := m.Hub.Variants(r.Context(), repo)
 		if err != nil {
 			return nil, err
 		}
 		if len(vs) == 0 {
-			return nil, errors.New("Ce dépôt ne contient aucun modèle au format GGUF. Cherchez le même nom suivi de « GGUF ».")
+			if l := m.Hub.Converted(r.Context(), repo); len(l) > 0 {
+				return map[string]any{"instead": l}, nil
+			}
+			return nil, errors.New("Ce dépôt ne contient aucun modèle au format GGUF, le seul que le moteur sait lire, et aucune version convertie n'est publiée.")
 		}
 		out := make([]Offer, len(vs))
 		for i, v := range vs {
@@ -180,12 +194,15 @@ func (s *Server) Handler() http.Handler {
 	act("POST /api/models/{id}/pause", func(r *http.Request) (any, error) { return nil, m.Pause(r.PathValue("id")) })
 	act("POST /api/models/{id}/resume", func(r *http.Request) (any, error) { return nil, m.Resume(r.PathValue("id")) })
 	act("POST /api/models/{id}/load", func(r *http.Request) (any, error) {
-		_, release, err := m.Acquire(r.Context(), r.PathValue("id"))
+		_, release, err := m.Acquire(r.Context(), r.PathValue("id"), false)
 		if err == nil {
 			release()
 		}
 		return nil, err
 	})
+	act("POST /api/models/{id}/images", func(r *http.Request) (any, error) { return nil, m.FindVision(r.Context(), r.PathValue("id"), true) })
+	act("POST /api/models/{id}/images/find", func(r *http.Request) (any, error) { return nil, m.FindVision(r.Context(), r.PathValue("id"), false) })
+	act("DELETE /api/models/{id}/images", func(r *http.Request) (any, error) { return nil, m.StopVision(r.PathValue("id")) })
 	act("PUT /api/models/{id}", func(r *http.Request) (any, error) {
 		var in struct{ Context int }
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -199,6 +216,49 @@ func (s *Server) Handler() http.Handler {
 	})
 	act("DELETE /api/models/{id}", func(r *http.Request) (any, error) { return nil, m.Remove(r.Context(), r.PathValue("id")) })
 	act("POST /api/unload", func(r *http.Request) (any, error) { return nil, m.Unload(r.Context(), "") })
+	a := s.Art
+	act("GET /api/space", func(*http.Request) (any, error) { return a.Space(), nil })
+	act("POST /api/space/release", func(r *http.Request) (any, error) {
+		n, err := a.Release(r.Context())
+		return map[string]int64{"freed": n}, err
+	})
+	act("DELETE /api/space/engines", func(r *http.Request) (any, error) { return nil, a.CleanEngines(r.Context()) })
+	act("GET /api/create", func(*http.Request) (any, error) { return a.View(), nil })
+	act("POST /api/create", func(r *http.Request) (any, error) {
+		var o Order
+		if err := json.NewDecoder(r.Body).Decode(&o); err != nil {
+			return nil, errors.New("Demande illisible.")
+		}
+		ids, err := a.Ask(o)
+		return map[string]any{"ids": ids}, err
+	})
+	act("POST /api/create/items/{id}/cancel", func(r *http.Request) (any, error) { return nil, a.Cancel(r.PathValue("id")) })
+	act("DELETE /api/create/items/{id}", func(r *http.Request) (any, error) { return nil, a.Delete(r.Context(), r.PathValue("id")) })
+	act("POST /api/create/models/{id}", func(r *http.Request) (any, error) { return nil, a.Add(r.PathValue("id")) })
+	act("POST /api/create/models/{id}/pause", func(r *http.Request) (any, error) { return nil, a.Pause(r.PathValue("id")) })
+	act("DELETE /api/create/models/{id}", func(r *http.Request) (any, error) { return nil, a.Remove(r.Context(), r.PathValue("id")) })
+	act("POST /api/create/engine", func(r *http.Request) (any, error) {
+		if err := m.Unload(r.Context(), ""); err != nil {
+			return nil, err
+		}
+		defer m.note("")
+		return nil, a.Inst.Install(r.Context(), m.note)
+	})
+	mux.HandleFunc("GET /api/create/items/{id}/file", func(w http.ResponseWriter, r *http.Request) {
+		p, err := a.File(r.Context(), r.PathValue("id"), r.URL.Query().Get("format") == "mp4")
+		if err != nil {
+			code := 409
+			if errors.Is(err, errNoCreation) {
+				code = 404
+			}
+			refuse(w, code, err.Error())
+			return
+		}
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+		w.Header().Set("Content-Type", map[string]string{".png": "image/png", ".webm": "video/webm", ".mp4": "video/mp4"}[filepath.Ext(p)])
+		http.ServeFile(w, r, p)
+	})
+	mux.HandleFunc("POST /v1/images/generations", s.images)
 	act("POST /api/engine", func(r *http.Request) (any, error) {
 		if err := m.Unload(r.Context(), ""); err != nil {
 			return nil, err
@@ -215,7 +275,7 @@ func (s *Server) Handler() http.Handler {
 				if speed == 0 {
 					speed = v.Plan.MinSpeed
 				}
-				out = append(out, map[string]any{"id": v.ID, "object": "model", "created": v.Added / 1000, "owned_by": "zokas-colosse", "context_length": v.Plan.Context, "supports_tools": v.Info.Tools, "loaded": v.Loaded, "speed": speed})
+				out = append(out, map[string]any{"id": v.ID, "object": "model", "created": v.Added / 1000, "owned_by": "zokas-colosse", "context_length": v.Plan.Context, "supports_tools": v.Info.Tools, "supports_images": v.Images.Status == "pret", "loaded": v.Loaded, "speed": speed})
 			}
 		}
 		reply(w, 200, map[string]any{"object": "list", "data": out})
@@ -226,10 +286,112 @@ func (s *Server) Handler() http.Handler {
 	return s.guard(mux)
 }
 
+// media explique pourquoi un modèle n'a pas sa place parmi les modèles de texte.
+var media = map[string]string{
+	"video": "C'est un modèle de vidéos, pas un modèle de texte. Les modèles de vidéos se choisissent dans la page Créer, qui propose ceux que cette machine peut faire tourner.",
+	"image": "C'est un modèle d'images, pas un modèle de texte. Les modèles d'images se choisissent dans la page Créer, qui propose ceux que cette machine peut faire tourner.",
+	"son":   "C'est un modèle de son. COLOSSE ne sait pas encore s'en servir.",
+}
+
+var reSize = regexp.MustCompile(`^(\d{3,4})x(\d{3,4})$`)
+
+// images crée des images selon le protocole d'OpenAI. La réponse attend la fin du
+// calcul ; si l'application s'en va, le travail est arrêté.
+func (s *Server) images(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Model  string `json:"model"`
+		Prompt string `json:"prompt"`
+		Size   string `json:"size"`
+		N      int    `json:"n"`
+		Seed   *int64 `json:"seed"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+		refuse(w, 400, "Demande illisible.")
+		return
+	}
+	o := Order{Model: in.Model, Prompt: in.Prompt, Count: in.N, Seed: in.Seed, W: 1024, H: 1024}
+	if k := s.Art.maker(in.Model); k == nil || k.Kind != "image" {
+		refuse(w, 404, "Modèle d'images inconnu : « "+in.Model+" ». Voir la page Créer de COLOSSE.")
+		return
+	}
+	if in.Size != "" && in.Size != "auto" {
+		m := reSize.FindStringSubmatch(in.Size)
+		if m == nil {
+			refuse(w, 400, "Taille attendue : 1024x1024 par exemple.")
+			return
+		}
+		o.W, _ = strconv.Atoi(m[1])
+		o.H, _ = strconv.Atoi(m[2])
+	}
+	ids, err := s.Art.Ask(o)
+	if err != nil {
+		refuse(w, 400, err.Error())
+		return
+	}
+	out := []map[string]string{}
+	for _, id := range ids {
+		c, err := s.Art.Wait(r.Context(), id)
+		if err == nil && c.Status != "pret" {
+			err = errors.New(cmp.Or(c.Error, "Création arrêtée."))
+		}
+		var p string
+		if err == nil {
+			p, err = s.Art.File(r.Context(), id, false)
+		}
+		var b []byte
+		if err == nil {
+			b, err = os.ReadFile(p)
+		}
+		if err != nil {
+			for _, id := range ids {
+				_ = s.Art.Cancel(id)
+			}
+			if r.Context().Err() == nil {
+				refuse(w, 503, err.Error())
+			}
+			return
+		}
+		out = append(out, map[string]string{"b64_json": base64.StdEncoding.EncodeToString(b)})
+	}
+	reply(w, 200, map[string]any{"created": time.Now().Unix(), "data": out})
+}
+
 var (
 	reRate = regexp.MustCompile(`"predicted_per_second":\s*([0-9.eE+-]+)`)
 	reN    = regexp.MustCompile(`"predicted_n":\s*(\d+)`)
 )
+
+// hasImage dit si une demande contient une image, dans l'un des protocoles servis.
+func hasImage(body []byte) bool {
+	type part struct {
+		Type    string          `json:"type"`
+		Content json.RawMessage `json:"content"`
+	}
+	var in struct {
+		Messages []part          `json:"messages"`
+		Input    json.RawMessage `json:"input"`
+	}
+	if json.Unmarshal(body, &in) != nil {
+		return false
+	}
+	var see func(l []part) bool
+	see = func(l []part) bool {
+		for _, p := range l {
+			switch p.Type {
+			case "image_url", "input_image", "image":
+				return true
+			}
+			var sub []part // absent, ou un simple texte : rien à y chercher
+			if json.Unmarshal(p.Content, &sub) == nil && see(sub) {
+				return true
+			}
+		}
+		return false
+	}
+	var input []part
+	_ = json.Unmarshal(in.Input, &input)
+	return see(in.Messages) || see(input)
+}
 
 // proxy transmet une demande au moteur, en le chargeant d'abord s'il le faut. Un
 // grand modèle met parfois une minute à charger ou à lire un long texte : des
@@ -264,7 +426,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request) {
 		defer func() { cancel(); out.wait() }()
 		out.beat(ctx, s.Beat)
 	}
-	p, release, err := s.M.Acquire(r.Context(), in.Model)
+	p, release, err := s.M.Acquire(r.Context(), in.Model, hasImage(body))
 	if err != nil {
 		if r.Context().Err() == nil {
 			out.fail(503, err.Error())

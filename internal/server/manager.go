@@ -6,6 +6,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,6 +37,10 @@ type Model struct {
 	Speed   float64     `json:"speed"`   // mesurée, jetons par seconde
 	Want    bool        `json:"want"`    // téléchargement à poursuivre
 	Added   int64       `json:"added"`
+	// Vision est le complément qui lit les images, une fois demandé.
+	Vision     *hub.Variant `json:"vision,omitempty"`
+	WantVision bool         `json:"want_vision,omitempty"`
+	NoVision   bool         `json:"no_vision,omitempty"` // cherché : ce modèle n'en a pas
 }
 
 type job struct {
@@ -48,6 +53,7 @@ type job struct {
 
 type loaded struct {
 	id   string
+	sees bool // chargé avec de quoi lire les images
 	proc *engine.Proc
 	refs int
 	last time.Time
@@ -123,6 +129,9 @@ func (m *Manager) Start() {
 	for id, x := range m.list {
 		if x.Want {
 			m.launch(id)
+		}
+		if x.WantVision {
+			m.launchVision(id)
 		}
 	}
 	slow := m.speed == 0
@@ -356,20 +365,89 @@ func (m *Manager) Pause(id string) error {
 	return m.save(x)
 }
 
+// eyes est le nom du téléchargement du complément d'images d'un modèle.
+func eyes(id string) string { return id + "/images" }
+
+var errBlind = errors.New("Ce modèle ne sait pas lire les images. Choisissez-en un autre, par exemple Qwen4 35B.")
+
+// FindVision cherche le complément qui permet au modèle de lire les images, et le
+// télécharge si get est vrai. Sa taille est ainsi connue avant d'accepter.
+func (m *Manager) FindVision(ctx context.Context, id string, get bool) error {
+	m.mu.Lock()
+	x := m.list[id]
+	if x == nil {
+		m.mu.Unlock()
+		return errMissing
+	}
+	v, repo := x.Vision, x.Variant.Repo
+	m.mu.Unlock()
+	if v == nil {
+		var err error
+		if v, err = m.Hub.Vision(ctx, repo); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if x = m.list[id]; x == nil {
+		return errMissing
+	}
+	x.Vision, x.NoVision = v, v == nil
+	if get = get && v != nil; get {
+		x.WantVision = true
+		m.launchVision(id)
+	}
+	return m.save(x)
+}
+
+// StopVision arrête ce téléchargement ; ce qui est reçu est gardé.
+func (m *Manager) StopVision(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	x := m.list[id]
+	if x == nil {
+		return errMissing
+	}
+	x.WantVision = false
+	if j := m.jobs[eyes(id)]; j != nil {
+		j.cancel()
+	}
+	return m.save(x)
+}
+
+// sees suppose le verrou pris.
+func (m *Manager) sees(id string) bool {
+	x := m.list[id]
+	return x != nil && x.Vision != nil && m.whole(id, *x.Vision)
+}
+
 var errMissing = errors.New("Modèle inconnu.")
 
 // launch suppose le verrou pris.
 func (m *Manager) launch(id string) {
-	if j := m.jobs[id]; j != nil && j.on || m.ready(id) {
+	if !m.ready(id) {
+		m.fetch(id, id, m.list[id].Variant, func(x *Model) { x.Want = false })
+	}
+}
+
+// launchVision suppose le verrou pris.
+func (m *Manager) launchVision(id string) {
+	if x := m.list[id]; x.Vision != nil && !m.sees(id) {
+		m.fetch(eyes(id), id, *x.Vision, func(x *Model) { x.WantVision = false })
+	}
+}
+
+// fetch télécharge v dans le dossier du modèle, et appelle done une fois complet.
+func (m *Manager) fetch(name, id string, v hub.Variant, done func(*Model)) {
+	if j := m.jobs[name]; j != nil && j.on {
 		return
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
 	j := &job{cancel: cancel, p: &hub.Progress{}, on: true}
-	v := m.list[id].Variant
 	j.p.Total = v.Size
 	j.p.Done.Store(hub.Have(m.dir(id), v))
 	j.p.Phase.Store("attente")
-	m.jobs[id] = j
+	m.jobs[name] = j
 	m.wg.Go(func() {
 		defer cancel()
 		var err error
@@ -389,12 +467,12 @@ func (m *Manager) launch(id string) {
 			return
 		}
 		if err == nil {
-			x.Want = false
+			done(x)
 			_ = m.save(x)
-			m.Log.Info("modèle prêt", "modele", id)
+			m.Log.Info("téléchargement terminé", "modele", name)
 		} else if ctx.Err() == nil {
 			j.err = err.Error()
-			m.Log.Warn("téléchargement interrompu", "modele", id, "erreur", err)
+			m.Log.Warn("téléchargement interrompu", "modele", name, "erreur", err)
 		}
 	})
 }
@@ -421,10 +499,11 @@ func (m *Manager) meter(ctx context.Context, j *job) {
 // ready suppose le verrou pris.
 func (m *Manager) ready(id string) bool {
 	x := m.list[id]
-	if x == nil {
-		return false
-	}
-	for _, f := range x.Variant.Files {
+	return x != nil && m.whole(id, x.Variant)
+}
+
+func (m *Manager) whole(id string, v hub.Variant) bool {
+	for _, f := range v.Files {
 		st, err := os.Stat(filepath.Join(m.dir(id), path.Base(f.Path)))
 		if err != nil || st.Size() != f.Size {
 			return false
@@ -439,9 +518,12 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return errMissing
 	}
-	j := m.jobs[id]
-	if j != nil {
-		j.cancel()
+	js := []*job{}
+	for _, n := range []string{id, eyes(id)} {
+		if j := m.jobs[n]; j != nil {
+			j.cancel()
+			js = append(js, j)
+		}
 	}
 	m.mu.Unlock()
 	if err := m.Unload(ctx, id); err != nil {
@@ -449,7 +531,7 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	}
 	for range 200 { // le téléchargement lâche ses fichiers
 		m.mu.Lock()
-		on := j != nil && j.on
+		on := slices.ContainsFunc(js, func(j *job) bool { return j.on })
 		m.mu.Unlock()
 		if !on {
 			break
@@ -459,7 +541,11 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// Seuls les fichiers que COLOSSE a créés sont effacés.
-	for _, f := range m.list[id].Variant.Files {
+	files := slices.Clone(m.list[id].Variant.Files)
+	if v := m.list[id].Vision; v != nil {
+		files = append(files, v.Files...)
+	}
+	for _, f := range files {
 		p := filepath.Join(m.dir(id), path.Base(f.Path))
 		for _, s := range []string{"", ".part", ".etat", ".etat.tmp"} {
 			_ = os.Remove(p + s)
@@ -469,6 +555,7 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	_ = os.Remove(m.dir(id))
 	delete(m.list, id)
 	delete(m.jobs, id)
+	delete(m.jobs, eyes(id))
 	m.fail = ""
 	return nil
 }
@@ -493,7 +580,10 @@ func (m *Manager) note(s string) { m.mu.Lock(); m.say = s; m.mu.Unlock() }
 
 // Acquire charge le modèle si besoin et le réserve. release est à appeler une fois.
 // Un modèle en train de répondre n'est jamais coupé pour en charger un autre.
-func (m *Manager) Acquire(ctx context.Context, id string) (*engine.Proc, func(), error) {
+//
+// images : la demande en contient. Le complément qui les lit occupe de la mémoire,
+// il n'est donc chargé qu'à la première image ; il reste ensuite avec le modèle.
+func (m *Manager) Acquire(ctx context.Context, id string, images bool) (*engine.Proc, func(), error) {
 	select {
 	case m.gate <- struct{}{}:
 	case <-ctx.Done():
@@ -509,12 +599,26 @@ func (m *Manager) Acquire(ctx context.Context, id string) (*engine.Proc, func(),
 		}
 		return nil, nil, errors.New("Ce modèle n'est pas encore téléchargé en entier.")
 	}
+	if images && !m.sees(id) {
+		none := x.NoVision
+		m.mu.Unlock()
+		if none {
+			return nil, nil, errBlind
+		}
+		return nil, nil, errors.New("Pour lire les images, ce modèle a besoin d'un complément. Ajoutez-le dans COLOSSE, page Modèles, bouton « Lire les images ».")
+	}
 	mod := *x
-	if c := m.cur; c != nil && c.id == id && alive(c.proc) {
+	if c := m.cur; c != nil && c.id == id && alive(c.proc) && (c.sees || !images) {
 		defer m.mu.Unlock()
 		return c.proc, m.hold(c), nil
 	}
 	m.mu.Unlock()
+	return m.swap(ctx, id, images, func() (*engine.Proc, error) { return m.load(mod, images) })
+}
+
+// swap remplace ce qui occupe la mémoire par un autre moteur, et le réserve. La
+// porte est tenue.
+func (m *Manager) swap(ctx context.Context, id string, sees bool, load func() (*engine.Proc, error)) (*engine.Proc, func(), error) {
 	if err := m.drop(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -522,7 +626,7 @@ func (m *Manager) Acquire(ctx context.Context, id string) (*engine.Proc, func(),
 	m.mu.Lock()
 	m.fail = ""
 	m.mu.Unlock()
-	p, err := m.load(mod)
+	p, err := load()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err != nil {
@@ -535,11 +639,11 @@ func (m *Manager) Acquire(ctx context.Context, id string) (*engine.Proc, func(),
 		go p.Stop()
 		return nil, nil, m.ctx.Err()
 	}
-	m.cur = &loaded{id: id, proc: p, free: make(chan struct{}, 1), last: time.Now()}
+	m.cur = &loaded{id: id, sees: sees, proc: p, free: make(chan struct{}, 1), last: time.Now()}
 	return p, m.hold(m.cur), nil
 }
 
-func (m *Manager) load(x Model) (*engine.Proc, error) {
+func (m *Manager) load(x Model, images bool) (*engine.Proc, error) {
 	bin, _ := m.Inst.Path()
 	if bin == "" {
 		m.note("Installation du moteur")
@@ -553,7 +657,11 @@ func (m *Manager) load(x Model) (*engine.Proc, error) {
 		return nil, errors.New(pl.Text)
 	}
 	m.Log.Info("chargement", "modele", x.ID, "mode", pl.Mode, "contexte", pl.Context)
-	return engine.Start(m.ctx, bin, filepath.Join(m.dir(x.ID), path.Base(x.Variant.Files[0].Path)), x.ID, pl, m.note)
+	vision := ""
+	if images {
+		vision = filepath.Join(m.dir(x.ID), path.Base(x.Vision.Files[0].Path))
+	}
+	return engine.Start(m.ctx, bin, filepath.Join(m.dir(x.ID), path.Base(x.Variant.Files[0].Path)), vision, x.ID, pl, m.note)
 }
 
 func alive(p *engine.Proc) bool {
@@ -597,7 +705,11 @@ func (m *Manager) drop(ctx context.Context) error {
 			return nil
 		}
 		m.mu.Unlock()
-		m.note("Attente de la fin de la réponse en cours")
+		if strings.HasPrefix(c.id, studioID) {
+			m.note("Attente de la fin de la création en cours")
+		} else {
+			m.note("Attente de la fin de la réponse en cours")
+		}
 		select {
 		case <-c.free:
 		case <-c.proc.Done():
@@ -664,6 +776,39 @@ type View struct {
 	Error  string    `json:"error"`
 	Loaded bool      `json:"loaded"`
 	Busy   bool      `json:"busy"`
+	Images Images    `json:"images"`
+}
+
+// Images dit si le modèle peut lire les images.
+type Images struct {
+	Status string `json:"status"` // pret, telechargement, attente, verification, pause, erreur, absent ; vide : pas encore cherché
+	Done   int64  `json:"done"`
+	Size   int64  `json:"size"`
+	Error  string `json:"error"`
+}
+
+// images suppose le verrou pris.
+func (m *Manager) images(id string) (i Images) {
+	x := m.list[id]
+	if x.Vision == nil {
+		if x.NoVision {
+			i.Status = "absent"
+		}
+		return i
+	}
+	i.Size = x.Vision.Size
+	if m.sees(id) {
+		i.Status, i.Done = "pret", i.Size
+		return i
+	}
+	i.Status, i.Done = "pause", hub.Have(m.dir(id), *x.Vision)
+	if j := m.jobs[eyes(id)]; j != nil && j.on {
+		i.Status, _ = j.p.Phase.Load().(string)
+		i.Done = j.p.Done.Load()
+	} else if j != nil && j.err != "" {
+		i.Status, i.Error = "erreur", j.err
+	}
+	return i
 }
 
 type State struct {
@@ -686,7 +831,7 @@ func (m *Manager) State() State {
 	s := State{Version: Version, Machine: h, Budget: plan.Budget(h), Engine: b, Own: bin != "" && b == 0, Say: m.say, Fail: m.fail, Models: []View{}, Dir: m.Models}
 	for id, x := range m.list {
 		have := hub.Have(m.dir(id), x.Variant)
-		v := View{Model: *x, Status: "pause", Done: have, Plan: plan.Make(x.Info, h, have, x.Context)}
+		v := View{Model: *x, Status: "pause", Done: have, Images: m.images(id), Plan: plan.Make(x.Info, h, have, x.Context)}
 		if m.ready(id) {
 			v.Status = "pret"
 		} else if j := m.jobs[id]; j != nil {
@@ -702,7 +847,7 @@ func (m *Manager) State() State {
 		}
 		s.Models = append(s.Models, v)
 	}
-	slices.SortFunc(s.Models, func(a, b View) int { return int(a.Added - b.Added) })
+	slices.SortFunc(s.Models, func(a, b View) int { return cmp.Compare(a.Added, b.Added) })
 	return s
 }
 
