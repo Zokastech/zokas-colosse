@@ -1,0 +1,17 @@
+name: A problem / Un problème
+description: Something is not working. English or French.
+labels: [bug]
+body:
+  - type: textarea
+    attributes: { label: "What happens?", description: "What you did, what you expected, the message shown." }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Version, placeholder: "colosse version" }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Machine, placeholder: "MacBook M5, 16 GB, macOS 26" }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Model, placeholder: "Qwen4 35B Q4_K_M" }
+  - type: markdown
+    attributes: { value: "Remove personal data before sending. For a security issue, follow SECURITY.md instead of opening an issue." }

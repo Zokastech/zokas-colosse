@@ -1,0 +1,7 @@
+name: An idea / Une idée
+description: Suggest an improvement. English or French.
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes: { label: "What do you need?", description: "What you would like to do, and what prevents it today." }
+    validations: { required: true }

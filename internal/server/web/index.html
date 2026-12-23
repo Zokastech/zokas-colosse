@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZOKAS COLOSSE</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="katex/katex.min.css">
+<link rel="stylesheet" href="style.css">
+<script src="katex/katex.min.js" defer></script>
+<script src="katex/copy-tex.min.js" defer></script>
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <p class="brand"><img src="icon.svg" alt="" width="26" height="26">ZOKAS COLOSSE</p>
+  <nav aria-label="Pages"><a href="#discuter">Discuter</a><a href="#modeles">Modèles</a></nav>
+  <p id="engine"></p>
+</div></header>
+<div id="alert" class="wrap" role="alert" hidden></div>
+<main id="p-chat" hidden>
+  <aside id="side" aria-label="Discussions"><button class="btn main" id="new" type="button">Nouvelle discussion</button><ul id="chats"></ul></aside>
+  <section id="room" aria-labelledby="c-title">
+    <div class="bar-top"><button class="btn" id="open-side" type="button" aria-expanded="false" aria-controls="side">Discussions</button><h1 id="c-title">Nouvelle discussion</h1><label id="math-l">Formules<select id="math"><option value="">Mises en forme</option><option value="tex">Code LaTeX</option></select></label><button class="btn" id="setup" type="button">Réglages</button></div>
+    <div id="talk" tabindex="0" role="region" aria-label="Messages"></div>
+    <p class="sr" id="said" role="status"></p>
+    <form id="ask">
+      <div id="editing" hidden><span>Vous modifiez un message : la suite sera remplacée.</span><button class="btn text" type="button" id="unedit">Annuler</button></div>
+      <ul id="files" aria-label="Fichiers joints"></ul>
+      <label class="sr" for="q">Votre message</label><textarea id="q" rows="1" placeholder="Écrivez un message"></textarea>
+      <div class="tools"><button class="btn" type="button" id="attach">Joindre un texte</button><input type="file" id="pick" multiple hidden><label class="sr" for="model">Modèle</label><select id="model"></select><span id="pace" class="soft"></span><button class="btn main" id="send">Envoyer</button></div>
+    </form>
+  </section>
+</main>
+<main id="p-models" class="wrap page" hidden>
+  <section class="hero">
+    <h1>Un grand modèle d'IA,<br>sur votre machine.</h1>
+    <dl id="machine" aria-label="Votre machine"></dl>
+  </section>
+  <section aria-labelledby="t-mine"><div class="head"><h2 id="t-mine">Vos modèles</h2><button class="btn" id="unload" hidden>Libérer la mémoire</button></div><div id="mine"></div></section>
+  <section aria-labelledby="t-cat">
+    <div class="head"><div><h2 id="t-cat">Ajouter un modèle</h2><p class="soft">Chaque version est vérifiée contre la mémoire et le disque de cette machine avant d'être téléchargée.</p></div><button class="btn main" id="advise">Trouver le meilleur pour moi</button></div>
+    <div id="advice" aria-live="polite"></div>
+    <ul id="cat" class="list"></ul>
+    <form id="other"><label for="repo">Un autre modèle GGUF de Hugging Face</label><div class="row"><input id="repo" placeholder="auteur/modèle, ou l'adresse de sa page" autocomplete="off" spellcheck="false"><button class="btn">Voir ses versions</button></div></form>
+    <div id="found"></div>
+  </section>
+  <section aria-labelledby="t-link"><h2 id="t-link">Brancher vos applications</h2>
+    <p>Dans ZOKAS ORBIT : <strong>Modèles d'IA</strong>, <strong>Ajouter un fournisseur</strong>, type <strong>ZOKAS COLOSSE</strong>. Toute application compatible avec OpenAI utilise l'adresse&nbsp;:</p>
+    <p class="row"><code id="url"></code><button class="btn" id="copy">Copier</button></p>
+  </section>
+</main>
+<dialog id="ask-key"><form method="dialog"><h2>Clé d'accès</h2><label for="key">Cette installation est protégée. Saisissez sa clé.</label><input id="key" type="password" autocomplete="current-password"><button class="btn main">Continuer</button></form></dialog>
+<dialog id="opts" aria-labelledby="o-t"><form method="dialog"><h2 id="o-t">Réglages de la discussion</h2>
+  <label>Titre<input id="o-title" maxlength="120"></label>
+  <label>Consignes au modèle<textarea id="o-system" rows="4" placeholder="Par exemple : réponds en français, en phrases courtes."></textarea></label>
+  <label>Réflexion avant de répondre<select id="o-think"><option value="">Choix du modèle</option><option value="none">Aucune, plus rapide</option><option value="high">Approfondie, plus lente</option></select><small>Sans effet sur un modèle qui ne sait pas réfléchir.</small></label>
+  <label>Créativité<select id="o-temp"><option value="">Choix du modèle</option><option value="0.2">Précise</option><option value="0.7">Équilibrée</option><option value="1.1">Inventive</option></select></label>
+  <label>Longueur maximale, en jetons<input id="o-max" type="number" min="16" step="1" placeholder="Sans limite"></label>
+  <div class="row"><button class="btn main" value="ok">Enregistrer</button><button class="btn" value="no" formnovalidate>Annuler</button><button class="btn text" type="button" id="export">Exporter la discussion</button></div></form></dialog>
+<dialog id="sure"><form method="dialog"><h2 id="sure-t"></h2><p id="sure-p"></p><div class="row"><button class="btn bad" value="yes" id="sure-y"></button><button class="btn" value="no">Annuler</button></div></form></dialog>
+<script src="app.js" type="module"></script>
+</body>
+</html>
